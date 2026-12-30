@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Love in Bloom</title>
+
+  <style>
+    body {
+      margin: 0;
+      display: grid;
+      place-items: center;
+      height: 100dvh;
+      background: #060206;
+    }
+
+    canvas {
+      max-width: 100vw;
+      max-height: 100dvh;
+      cursor: pointer;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas
+    width="1080"
+    height="1920"
+    aria-label="A bouquet of roses made of letters. Tap to bloom again."
+  ></canvas>
+
+  <script>
+    "use strict";
+
+    // Personalize the bouquet here. All times are in seconds.
+    const settings = {
+      tag: "I am soory Ashish",
+      petalWord: "love",
+      roseHues: [340, 353, 326, 4],
+      heartColor: "#ff729e",
+      background: "#060206",
+      duration: 11,
+      fadeDuration: 1,
+      zoomStart: 1.12,
+      zoomDuration: 4.7,
+      bloomDuration: 1.48,
+      heartStart: 5.9,
+      heartDuration: 2.2,
+    };
+
+    const canvas = document.querySelector("canvas");
+    const ctx = canvas.getContext("2d");
+    const { sin, cos, PI } = Math;
+    const sides = [-1, 1];
+
+    // Coordinates use a 540 by 960 stage. Draw at double resolution.
+    const width = 540;
+    const height = 960;
+    const scale = canvas.width / width;
+
+    // Back to front. A negative start time opens the first rose early.
+    function flower(x, y, radius, color, start, tilt) {
+      return { x, y, radius, color, start, tilt };
+    }
+
+    const bouquet = [
+      flower(-77, 233, 65, 1, 3.40, -0.40),
+      flower(77, 229, 67, 2, 3.88, 0.35),
+      flower(0, 205, 60, 0, 4.27, 0.08),
+      flower(-151, 318, 68, 0, 2.80, -0.56),
+      flower(149, 314, 68, 1, 4.08, 0.55),
+      flower(-82, 331, 80, 3, 3.05, -0.30),
+      flower(88, 332, 79, 0, 3.68, 0.22),
+      flower(-136, 424, 72, 2, 4.52, -0.52),
+      flower(134, 426, 75, 0, 5.19, 0.48),
+      flower(-61, 463, 81, 1, 4.81, -0.20),
+      flower(63, 464, 81, 3, 5.04, 0.22),
+      flower(0, 399, 96, 0, 5.52, 0),
+      flower(0, 300, 91, 0, -0.71, 0),
+    ];
+
+    function clamp(value) {
+      return Math.min(1, Math.max(0, value));
+    }
+
+    function ease(value) {
+      const t = clamp(value);
+      return t * t * (3 - 2 * t);
+    }
+
+    function createCanvas(w, h) {
+      const layer = document.createElement("canvas");
+      layer.width = w;
+      layer.height = h;
+      return layer;
+    }
+
+    function drawGlow(x, y, radius, color) {
+      const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      gradient.addColorStop(0, color);
+      gradient.addColorStop(1, "transparent");
+
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    }
+
+    function drawHeart(x, y, size, opacity) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(size, size);
+      ctx.globalAlpha *= opacity;
+
+      ctx.beginPath();
+      ctx.moveTo(0, 1);
+      ctx.bezierCurveTo(-2, -0.35, -0.64, -1.45, 0, -0.56);
+      ctx.bezierCurveTo(0.64, -1.45, 2, -0.35, 0, 1);
+      ctx.fillStyle = settings.heartColor;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Roses use a grid of letters. Each cell shows the nearest petal.
+    const columns = 160;
+    const rows = 100;
+    const bloomSteps = 24;
+    const petalsPerRing = [3, 4, 5, 5, 6, 7, 8];
+    const roseCache = new Map();
+
+    // Prepare the letters in 100 shades once for each color.
+    function createLetterPalette(hue) {
+      const word = settings.petalWord;
+      const palette = createCanvas(8 * word.length, 800);
+      const brush = palette.getContext("2d");
+      brush.font = "bold 7.55px monospace";
+      brush.textAlign = "center";
+
+      for (let level = 0; level < 100; level++) {
+        const shade = 3 + level * 0.36;
+        const highlight = 11 + level * 0.89;
+        const y = level * 8;
+
+        brush.fillStyle = `hsl(${hue} 91% ${shade}%)`;
+        brush.fillRect(0, y, palette.width, 8);
+        brush.fillStyle = `hsl(${hue} 98% ${highlight}%)`;
+
+        for (let i = 0; i < word.length; i++) {
+          brush.fillText(word[i], 4 + 8 * i, y + 5.5);
+        }
+      }
+
+      return palette;
+    }
+
+    const palettes = settings.roseHues.map(createLetterPalette);
+
+    function projectPetal(grid, ring, angle, opening) {
+      const baseRadius = 14 + ring * 13;
+      const span = petalsPerRing[ring];
+
+      // v runs from base to tip. u runs across the petal from -1 to 1.
+      for (let j = 0; j <= 65; j++) {
+        const v = j / 65;
+
+        for (let i = -56; i <= 56; i++) {
+          const u = i / 56;
+          const edge = 1 - u * u;
+          const theta =
+            angle +
+            (u * 4.65 / span) * (0.63 + 0.37 * v) +
+            0.45 * (1 - v);
+
+          const radius =
+            baseRadius *
+            (0.29 + 0.39 * v + 0.41 * opening * v ** 3) *
+            (0.76 + 0.24 * edge) +
+            u * 5 * v;
+
+          const rim = 94 - 4 * ring + 14 * edge + 7 * u;
+          const curl = opening * (19 + ring * 2) * v ** 5;
+          const z =
+            -45 + v * (rim + 3 * sin(6 * u + angle)) -
+            curl + 9 * (1 - opening) * v;
+
+          // Tilt the flower toward the viewer and resolve overlapping petals.
+          const x = radius * cos(theta);
+          const y = radius * sin(theta);
+          const depth = 0.74 * y + 0.67 * z;
+          const col = Math.round(columns / 2 + x / 1.5);
+          const row = Math.round(rows / 2 + (0.67 * y - 0.74 * z) / 2.28);
+          const cell = row * columns + col;
+
+          if (depth <= grid.depth[cell]) {
+            continue;
+          }
+
+          grid.depth[cell] = depth;
+          grid.light[cell] = clamp(
+            0.08 +
+            0.62 * v ** 3 +
+            0.15 * edge +
+            0.1 * cos(theta + 2) +
+            0.14 * sin(5 * u + angle) * v +
+            (v > 0.96 ? 0.18 : 0) -
+            (ring < 2 ? 0.14 : 0)
+          );
+        }
+      }
+    }
+
+    function paintRose(grid, palette) {
+      const image = createCanvas(720, 620);
+      const brush = image.getContext("2d");
+      brush.translate(image.width / 2, image.height / 2);
+
+      for (let cell = 0; cell < grid.depth.length; cell++) {
+        if (grid.depth[cell] === -Infinity) {
+          continue;
+        }
+
+        const row = Math.floor(cell / columns);
+        const col = cell % columns;
+        const letter = (col + Math.floor(row / 4)) % settings.petalWord.length;
+        const shade = Math.floor(grid.light[cell] * 99);
+
+        brush.drawImage(
+          palette,
+          8 * letter + 1, 8 * shade, 6, 8,
+          (col - columns / 2) * 4.5,
+          (row - rows / 2) * 6.84,
+          5.1, 7.6
+        );
+      }
+
+      return image;
+    }
+
+    function getRose(step, color) {
+      const key = `${color}:${step}`;
+      if (roseCache.has(key)) {
+        return roseCache.get(key);
+      }
+
+      const grid = {
+        depth: new Float32Array(columns * rows).fill(-Infinity),
+        light: new Float32Array(columns * rows),
+      };
+
+      petalsPerRing.forEach((count, ring) => {
+        const opening = ease((step / bloomSteps) * 1.7 - 0.112 * ring);
+
+        for (let petal = 0; petal < count; petal++) {
+          const angle = petal * (2 * PI) / count + ring * 2.4 + color * 0.42;
+          projectPetal(grid, ring, angle, opening);
+        }
+      });
+
+      const image = paintRose(grid, palettes[color]);
+      roseCache.set(key, image);
+      return image;
+    }
+
+    // Leaves, stems and ribbons are words drawn along cubic Bézier curves.
+    const stripCache = new Map();
+
+    function getWordStrip(word, color) {
+      const key = color + word;
+      if (stripCache.has(key)) {
+        return stripCache.get(key);
+      }
+
+      const strip = createCanvas(12 * word.length, 16);
+      const brush = strip.getContext("2d");
+      brush.fillStyle = color;
+      brush.font = "13px monospace";
+
+      for (let i = 0; i < word.length; i++) {
+        brush.fillText(word[i], 12 * i, 12);
+      }
+
+      stripCache.set(key, strip);
+      return strip;
+    }
+
+    function curvePosition(a, b, c, d, t) {
+      const s = 1 - t;
+      return (
+        a * s ** 3 +
+        3 * b * t * s * s +
+        3 * c * t * t * s +
+        d * t ** 3
+      );
+    }
+
+    function curveTangent(a, b, c, d, t) {
+      const s = 1 - t;
+      return (
+        (b - a) * s * s +
+        2 * (c - b) * t * s +
+        (d - c) * t * t
+      );
+    }
+
+    function drawStrand(
+      [x0, y0], [x1, y1], [x2, y2], [x3, y3],
+      halfWidth, color, word, opacity = 1
+    ) {
+      const strip = getWordStrip(word, color);
+      const length =
+        Math.hypot(x1 - x0, y1 - y0) +
+        Math.hypot(x2 - x1, y2 - y1) +
+        Math.hypot(x3 - x2, y3 - y2);
+
+      const steps = Math.ceil(length / 2.5);
+      ctx.save();
+      ctx.globalAlpha *= opacity;
+
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = curvePosition(x0, x1, x2, x3, t);
+        const y = curvePosition(y0, y1, y2, y3, t);
+        const angle = Math.atan2(
+          curveTangent(y0, y1, y2, y3, t),
+          curveTangent(x0, x1, x2, x3, t)
+        );
+
+        const spread = typeof halfWidth === "function"
+          ? halfWidth(t)
+          : halfWidth;
+
+        for (let offset = -spread; offset <= spread + 0.01; offset += 2.1) {
+          const letter = (i + Math.round(offset + 20)) % word.length;
+          ctx.drawImage(
+            strip,
+            12 * letter, 0, 12, 16,
+            x + offset * sin(angle),
+            y - offset * cos(angle) - 3,
+            3, 4
+          );
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // A fixed seed makes the background repeat exactly on every replay.
+    function createParticles() {
+      let seed = 341;
+
+      function random() {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      }
+
+      return Array.from({ length: 270 }, () => ({
+        x: random() * width,
+        y: random() * height,
+        size: random(),
+        phase: random() * (2 * PI),
+      }));
+    }
+
+    const particles = createParticles();
+
+    function drawBackground(time) {
+      ctx.fillStyle = settings.background;
+      ctx.fillRect(0, 0, width, height);
+      drawGlow(270, 370, 390, "#61102e99");
+
+      for (const particle of particles) {
+        const { size, phase } = particle;
+        const x = particle.x + 12 * sin(phase + time);
+        const y = (particle.y + height - 14 * time * size) % height;
+
+        if (size > 0.9) {
+          const pulse = sin(phase + time) ** 2;
+          drawHeart(x, y, 3 + 4 * pulse, 0.25 + 0.4 * pulse);
+        } else {
+          const opacity = 0.15 + 0.75 * sin(time * 1.6 + phase) ** 4;
+          ctx.fillStyle = `rgba(255, 202, 184, ${opacity})`;
+          ctx.fillRect(x, y, size * 1.8, size * 1.8);
+        }
+      }
+    }
+
+    function drawHeartOutline(time) {
+      // Two trails start at the bottom and meet above the roses.
+      for (const side of sides) {
+        for (let i = 0; i <= 95; i++) {
+          const progress = i / 95;
+          const age = time - settings.heartStart - settings.heartDuration * progress;
+
+          if (age < 0) {
+            continue;
+          }
+
+          const angle = (1 - progress) * PI;
+          const x = side * 238 * sin(angle) ** 3;
+          const y = 336 - 18 * (
+            13 * cos(angle) -
+            5 * cos(2 * angle) -
+            2 * cos(3 * angle) -
+            cos(4 * angle)
+          );
+
+          const opacity = ease(age * 6) * (0.46 + 0.54 * cos(age * 3) ** 2);
+
+          if (i % 8 === 0) {
+            drawHeart(x, y, 4.4, opacity);
+          } else {
+            ctx.fillStyle = `rgba(255, 186, 160, ${opacity})`;
+            ctx.fillRect(x, y, 2, 2);
+          }
+        }
+      }
+    }
+
+    function drawLeaves(side, time) {
+      for (let i = 0; i < 13; i++) {
+        const x = side * (56 + 147 * sin(0.22 * i));
+        const y = 167 + 32 * i + 8 * sin(i * 5 + side);
+        const tip = [x + sin(time * 2 - i) * 5, y];
+
+        drawStrand(
+          [0, 657], [x * 0.6, 540], [x * 0.57, y + 100], tip,
+          t => 11 * sin(PI * t) ** 0.72,
+          "#277359", "grow", 0.82
+        );
+
+        drawStrand(
+          [x * 0.66, y + 112], [x * 0.8, y + 55],
+          [x * 0.93, y + 28], tip,
+          0, "#7fce9b", ".", 0.7
+        );
+      }
+    }
+
+    function drawWrapping(side) {
+      for (let i = 0; i < 8; i++) {
+        drawStrand(
+          [side * 5, 649],
+          [side * (59 + i * 8), 578],
+          [side * (196 + i * 5), 547],
+          [side * (197 + i * 4), 412 + i * 8],
+          1, "#ebb897", "kiss", 0.35 + i * 0.06
+        );
+      }
+
+      for (let i = 0; i < 6; i++) {
+        drawStrand(
+          [side * 4, 646], [side * 7, 719],
+          [side * (24 + 5 * i), 750],
+          [side * (33 + 6 * i), 805 - i * 2],
+          2, "#ffceb2", "love", 0.59
+        );
+      }
+    }
+
+    function animateFlower(rose, time) {
+      const age = time - rose.start;
+      const wave = sin(2.8 * time - rose.x * 0.014 - rose.y * 0.013);
+
+      // A short bounce settles as the petals finish opening.
+      const decay = Math.exp(-Math.max(0, age - 0.55) * 3);
+      const bounce = 1 + 0.115 * sin(8 * age) * decay;
+
+      return {
+        ...rose,
+        age,
+        x: rose.x + wave * 5,
+        y: rose.y + wave * 6,
+        tilt: rose.tilt + wave * 0.052,
+        size: ease(age / 0.94) * bounce,
+      };
+    }
+
+    function drawStem({ x, y }, index) {
+      drawStrand(
+        [index * 2 - 12, 791], [-x * 0.26, 638],
+        [x * 0.55, 566], [x, y],
+        3, "#62ab7b", "ever", 0.86
+      );
+    }
+
+    function drawFlower({ x, y, radius, color, tilt, age, size }) {
+      if (size < 0.003) {
+        return;
+      }
+
+      const opening = ease(age / settings.bloomDuration);
+      const step = Math.round(bloomSteps * opening);
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(tilt);
+      ctx.scale(size, size);
+      drawGlow(0, 0, radius * 1.38, "#fa176b55");
+
+      ctx.drawImage(
+        getRose(step, color),
+        -radius * 1.2, -radius * 1.033,
+        2.4 * radius, 2.066 * radius
+      );
+
+      ctx.restore();
+    }
+
+    function drawRibbon() {
+      for (const side of sides) {
+        drawStrand(
+          [0, 651], [145 * side, 553], [145 * side, 701], [0, 651],
+          9, "#ffdda9", "always"
+        );
+
+        drawStrand(
+          [0, 650], [69 * side, 625], [90 * side, 690], [112 * side, 629],
+          1, "#fff6df", "xoxo"
+        );
+
+        drawStrand(
+          [0, 651], [52 * side, 688], [21 * side, 757], [75 * side, 821],
+          9, "#ffc59c", "always"
+        );
+      }
+
+      drawGlow(0, 650, 41, "#ffdfb7ae");
+      drawHeart(0, 650, 17, 1);
+    }
+
+    function drawTag(time) {
+      ctx.save();
+      ctx.translate(0, 655);
+      ctx.rotate(0.21 + 0.07 * sin(time * 2));
+
+      ctx.strokeStyle = "#f9dca5";
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(96, 34);
+      ctx.stroke();
+
+      ctx.translate(96, 34);
+      ctx.fillStyle = "#2b0d19";
+      ctx.beginPath();
+      ctx.roundRect(-6, -20, 218, 40, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#ffebca";
+      ctx.font = "italic 19px Georgia, serif";
+      ctx.font = "italic 17px Georgia, serif";
+      ctx.fillText(settings.tag, 8, 6, 204);
+      ctx.restore();
+    }
+
+    function applyCamera(time) {
+      const pull = ease((time - settings.zoomStart) / settings.zoomDuration);
+      const zoom = 1 + 1.82 * (1 - pull) + 0.055 * sin(time * 1.35) * pull;
+
+      ctx.translate(width / 2, 460);
+      ctx.scale(zoom, zoom);
+      ctx.translate(0, -300 - 160 * pull);
+
+      // Pivot around the ribbon knot.
+      ctx.translate(0, 650);
+      ctx.rotate(0.017 * sin(1.6 * time));
+      ctx.translate(0, -650);
+    }
+
+    function drawBouquet(time) {
+      const flowers = bouquet.map(rose => animateFlower(rose, time));
+
+      ctx.save();
+      applyCamera(time);
+      drawHeartOutline(time);
+
+      ctx.save();
+      ctx.globalAlpha = ease((time - 1.5) / 1.9);
+
+      for (const side of sides) {
+        drawLeaves(side, time);
+        drawWrapping(side);
+      }
+
+      flowers.forEach(drawStem);
+      ctx.restore();
+
+      flowers.forEach(drawFlower);
+      drawRibbon();
+      drawTag(time);
+      ctx.restore();
+    }
+
+    function drawFloatingHearts(time) {
+      for (let i = 0; i < 40; i++) {
+        const progress = (time * 0.22 + i * 0.371) % 1;
+        const phase = i * 2.4;
+        const drift = sin(phase + 0.34 * sin(time + phase));
+        const x = width / 2 + (80 + 160 * progress) * drift;
+        const y = 860 - progress * 870 + 27 * sin(x * 0.019 + time * 3);
+        const pulse = sin(progress * PI);
+
+        drawHeart(x, y, 2 + 6 * pulse ** 3, 0.77 * pulse ** 2);
+      }
+    }
+
+    function draw(time) {
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      drawBackground(time);
+      drawBouquet(time);
+      drawFloatingHearts(time);
+
+      // The apology appears near the bottom as the bouquet finishes blooming.
+      const messageIn = ease((time - 6.2) / 1.15);
+      if (messageIn > 0) {
+        ctx.save();
+        const pulse = 0.92 + 0.08 * sin(time * 2.4);
+        ctx.globalAlpha = messageIn;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.shadowColor = "#ff4f91";
+        ctx.shadowBlur = 18 * pulse;
+        ctx.fillStyle = "#ffe2ec";
+        ctx.font = "italic 27px Georgia, serif";
+        ctx.fillText("I am soory Ashish", width / 2, 914, 500);
+        ctx.restore();
+      }
+
+      const fadeStart = settings.duration - settings.fadeDuration;
+
+      if (time > fadeStart) {
+        ctx.save();
+        ctx.globalAlpha = ease((time - fadeStart) / settings.fadeDuration);
+        ctx.fillStyle = settings.background;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+    }
+
+    // Playback. Open with ?render to control frames manually using draw(seconds).
+    let startTime = performance.now();
+
+    function replay() {
+      startTime = performance.now();
+    }
+
+    function animate(now) {
+      const elapsed = Math.max(0, now - startTime) / 1000;
+      draw(elapsed % settings.duration);
+      requestAnimationFrame(animate);
+    }
+
+    canvas.addEventListener("click", replay);
+
+    if (!new URLSearchParams(location.search).has("render")) {
+      requestAnimationFrame(animate);
+    }
+  </script>
+</body>
+</html>
